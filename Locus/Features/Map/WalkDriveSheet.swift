@@ -154,3 +154,126 @@ struct WalkDriveSheet: View {
                              fixedHeading: mode == .free && fixed ? bearing : nil, pairing: pairing)
     }
 }
+
+struct CoordinateJumpSheet: View {
+    var onMoveCamera: (CLLocationCoordinate2D) -> Void
+
+    @EnvironmentObject private var session: SpoofSession
+    @EnvironmentObject private var pairing: PairingStore
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var combinedText = ""
+    @State private var latText = ""
+    @State private var lngText = ""
+    @State private var inputIsWGS84 = true
+    @State private var errorMsg: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("快速粘贴，如 35.6595, 139.7005 或 40.758, -73.985", text: $combinedText)
+                        .keyboardType(.numbersAndPunctuation)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .onChange(of: combinedText) { _, newValue in
+                            if let parsed = CoordinateParser.parse(newValue) {
+                                latText = String(format: "%.6f", parsed.latitude)
+                                lngText = String(format: "%.6f", parsed.longitude)
+                                errorMsg = nil
+                            }
+                        }
+                    HStack {
+                        Text("纬度").foregroundStyle(.secondary)
+                        TextField("例如 35.6595 或 -33.8688", text: $latText)
+                            .keyboardType(.numbersAndPunctuation)
+                            .multilineTextAlignment(.trailing)
+                    }
+                    HStack {
+                        Text("经度").foregroundStyle(.secondary)
+                        TextField("例如 139.7005 或 -73.9855", text: $lngText)
+                            .keyboardType(.numbersAndPunctuation)
+                            .multilineTextAlignment(.trailing)
+                    }
+                    Picker("输入坐标类型", selection: $inputIsWGS84) {
+                        Text("全球通用 (WGS-84)").tag(true)
+                        Text("国内高德 (GCJ-02)").tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                    if let errorMsg {
+                        Text(errorMsg).foregroundStyle(LocusTheme.statusWarn).font(.footnote)
+                    }
+                } header: {
+                    Text("全球经纬度定位")
+                } footer: {
+                    Text("支持全球任意位置（含负号经纬度）。Google 地图 / 海外坐标 / GPS 默认选「全球通用 (WGS-84)」；高德或国内地图拾取的坐标选「国内高德 (GCJ-02)」。")
+                }
+
+                Section {
+                    Button {
+                        applyCoordinate(teleportNow: true)
+                    } label: {
+                        Label("立即瞬移到此坐标", systemImage: "location.fill")
+                    }
+                    .disabled(!pairing.hasPairingFile || session.isBusy)
+
+                    Button {
+                        applyCoordinate(teleportNow: false)
+                    } label: {
+                        Label("仅在地图标记起点（不立即瞬移）", systemImage: "mappin.and.ellipse")
+                    }
+                    if !pairing.hasPairingFile {
+                        Text("请先在设置中完成配对后再瞬移。").font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .navigationTitle("输入经纬度")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+            .onAppear {
+                if let current = session.simulated ?? session.pin {
+                    let display = (inputIsWGS84 && session.chinaCoordFix)
+                        ? session.deviceCoordinate(for: current)
+                        : current
+                    latText = String(format: "%.6f", display.latitude)
+                    lngText = String(format: "%.6f", display.longitude)
+                }
+            }
+        }
+    }
+
+    private func applyCoordinate(teleportNow: Bool) {
+        errorMsg = nil
+        let rawCoord: CLLocationCoordinate2D?
+        if let lat = Double(latText.trimmingCharacters(in: .whitespacesAndNewlines)),
+           let lng = Double(lngText.trimmingCharacters(in: .whitespacesAndNewlines)),
+           lat.isFinite, lng.isFinite, (-90...90).contains(lat), (-180...180).contains(lng) {
+            rawCoord = CLLocationCoordinate2D(latitude: lat, longitude: lng)
+        } else {
+            rawCoord = CoordinateParser.parse(combinedText)
+        }
+
+        guard let coord = rawCoord else {
+            errorMsg = "坐标格式无效，请检查纬度（-90~90）和经度（-180~180）。"
+            return
+        }
+
+        // Convert WGS-84 input to map display GCJ-02 when China offset correction is active
+        // so pin & simulated dot both land at the exact physical location.
+        let mapCoord: CLLocationCoordinate2D =
+            (inputIsWGS84 && session.chinaCoordFix)
+            ? ChinaCoordTransform.wgs84ToGcj02(coord)
+            : coord
+
+        session.pin = mapCoord
+        onMoveCamera(mapCoord)
+        if teleportNow {
+            session.teleport(to: mapCoord, pairing: pairing)
+        }
+        dismiss()
+    }
+}

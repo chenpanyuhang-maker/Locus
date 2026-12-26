@@ -22,6 +22,104 @@ enum WalkWriteResult {
     case failed
 }
 
+/// Precision Mainland China GCJ-02 <-> WGS-84 converter.
+/// Apple Maps (GaoDe) in Mainland China displays/picks GCJ-02 coordinates, while Apple's
+/// developer location simulation (`locationd`) expects WGS-84. Converting GCJ-02 -> WGS-84
+/// right before writing aligns the simulated system dot with the map pin (< 1 cm inverse error).
+enum ChinaCoordTransform {
+    private static let a = 6378245.0
+    private static let ee = 0.00669342162296594323
+
+    static func isInMainlandChina(_ c: CLLocationCoordinate2D) -> Bool {
+        guard CLLocationCoordinate2DIsValid(c) else { return false }
+        let lat = c.latitude
+        let lng = c.longitude
+        guard lat >= 0.8293 && lat <= 55.8271 && lng >= 72.004 && lng <= 137.8347 else {
+            return false
+        }
+        // Exclude Taiwan, Hong Kong (main island/Kowloon/Lantau), and Macau (WGS-84 map data)
+        if lat >= 21.8 && lat <= 25.4 && lng >= 119.3 && lng <= 122.1 { return false }
+        if lat >= 22.13 && lat <= 22.42 && lng >= 113.83 && lng <= 114.44 { return false }
+        if lat >= 22.10 && lat <= 22.22 && lng >= 113.52 && lng <= 113.60 { return false }
+        return true
+    }
+
+    static func wgs84ToGcj02(_ wgs: CLLocationCoordinate2D) -> CLLocationCoordinate2D {
+        guard isInMainlandChina(wgs) else { return wgs }
+        let d = offset(lat: wgs.latitude, lng: wgs.longitude)
+        return CLLocationCoordinate2D(latitude: wgs.latitude + d.dLat, longitude: wgs.longitude + d.dLng)
+    }
+
+    static func gcj02ToWgs84(_ gcj: CLLocationCoordinate2D) -> CLLocationCoordinate2D {
+        guard isInMainlandChina(gcj) else { return gcj }
+        var wgs = gcj
+        for _ in 0..<6 {
+            let mapped = wgs84ToGcj02(wgs)
+            let errLat = mapped.latitude - gcj.latitude
+            let errLng = mapped.longitude - gcj.longitude
+            wgs = CLLocationCoordinate2D(latitude: wgs.latitude - errLat, longitude: wgs.longitude - errLng)
+            if abs(errLat) < 1e-10 && abs(errLng) < 1e-10 { break }
+        }
+        return wgs
+    }
+
+    private static func offset(lat: Double, lng: Double) -> (dLat: Double, dLng: Double) {
+        let x = lng - 105.0
+        let y = lat - 35.0
+        var dLat = transformLat(x: x, y: y)
+        var dLng = transformLng(x: x, y: y)
+        let radLat = lat / 180.0 * Double.pi
+        var magic = sin(radLat)
+        magic = 1.0 - ee * magic * magic
+        let sqrtMagic = sqrt(magic)
+        dLat = (dLat * 180.0) / ((a * (1.0 - ee)) / (magic * sqrtMagic) * Double.pi)
+        dLng = (dLng * 180.0) / (a / sqrtMagic * cos(radLat) * Double.pi)
+        return (dLat, dLng)
+    }
+
+    private static func transformLat(x: Double, y: Double) -> Double {
+        var ret = -100.0 + 2.0 * x + 3.0 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * sqrt(abs(x))
+        ret += (20.0 * sin(6.0 * x * .pi) + 20.0 * sin(2.0 * x * .pi)) * 2.0 / 3.0
+        ret += (20.0 * sin(y * .pi) + 40.0 * sin(y / 3.0 * .pi)) * 2.0 / 3.0
+        ret += (160.0 * sin(y / 12.0 * .pi) + 320.0 * sin(y * .pi / 30.0)) * 2.0 / 3.0
+        return ret
+    }
+
+    private static func transformLng(x: Double, y: Double) -> Double {
+        var ret = 300.0 + x + 2.0 * y + 0.1 * x * x + 0.1 * x * y + 0.1 * sqrt(abs(x))
+        ret += (20.0 * sin(6.0 * x * .pi) + 20.0 * sin(2.0 * x * .pi)) * 2.0 / 3.0
+        ret += (20.0 * sin(x * .pi) + 40.0 * sin(x / 3.0 * .pi)) * 2.0 / 3.0
+        ret += (150.0 * sin(x / 12.0 * .pi) + 300.0 * sin(x / 30.0 * .pi)) * 2.0 / 3.0
+        return ret
+    }
+}
+
+/// Parses freeform coordinate strings like "27.7382, 109.2057" or "27.7382，109.2057" or "27.7382 109.2057".
+enum CoordinateParser {
+    static func parse(_ raw: String) -> CLLocationCoordinate2D? {
+        let cleaned = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "，", with: ",")
+            .replacingOccurrences(of: ";", with: ",")
+            .replacingOccurrences(of: "；", with: ",")
+        let parts: [String]
+        if cleaned.contains(",") {
+            parts = cleaned.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        } else {
+            parts = cleaned.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        }
+        guard parts.count == 2,
+              let lat = Double(parts[0]),
+              let lng = Double(parts[1]),
+              lat.isFinite, lng.isFinite,
+              (-90...90).contains(lat),
+              (-180...180).contains(lng) else {
+            return nil
+        }
+        return CLLocationCoordinate2D(latitude: lat, longitude: lng)
+    }
+}
+
 // Value types below are also compiled into the macOS replay tests.
 enum WalkGeo {
     static func wrap(_ degrees: Double) -> Double {

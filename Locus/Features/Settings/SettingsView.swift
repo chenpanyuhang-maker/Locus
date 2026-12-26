@@ -28,8 +28,16 @@ struct SettingsView: View {
         NavigationStack {
             List {
                 Section {
+                    Toggle("中国大陆坐标自动纠偏 (GCJ-02 → WGS-84)", isOn: $session.chinaCoordFix)
+                } header: {
+                    Text("坐标精度")
+                } footer: {
+                    Text("开启后，在国内高德底图上选点、画线或计步行走时会自动反纠偏，解决定位点向东南偏出几百米的问题。定位到国外或港澳台时自动跳过，无影响。")
+                }
+
+                Section {
                     Label {
-                        Text(pairing.hasPairingFile ? "RPPairing file installed" : "No pairing file")
+                        Text(pairing.hasPairingFile ? "已安装 RPPairing 配对文件" : "尚未导入配对文件")
                     } icon: {
                         Image(systemName: pairing.hasPairingFile ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
                             .foregroundStyle(pairing.hasPairingFile ? LocusTheme.statusGood : LocusTheme.statusWarn)
@@ -39,12 +47,12 @@ struct SettingsView: View {
                         Button {
                             showPairOnDevice = true
                         } label: {
-                            Label("Pair on this iPhone", systemImage: "iphone.gen3.radiowaves.left.and.right")
+                            Label("本机直接配对（免电脑）", systemImage: "iphone.gen3.radiowaves.left.and.right")
                         }
                     }
 
-                    Button("Import RPPairing file…") { showImporter = true }
-                    Button("Paste RPPairing from clipboard") {
+                    Button("导入 RPPairing 文件…") { showImporter = true }
+                    Button("从剪贴板粘贴 RPPairing") {
                         do {
                             try pairing.importPairingFromClipboard()
                         } catch {
@@ -52,30 +60,30 @@ struct SettingsView: View {
                         }
                     }
                     if pairing.hasPairingFile {
-                        Button("Remove pairing file", role: .destructive) {
+                        Button("移除配对文件", role: .destructive) {
                             try? pairing.removePairing()
                         }
                     }
                 } header: {
-                    Text("Developer pairing")
+                    Text("开发者配对")
                 } footer: {
                     Text(supportsOnDevicePairing
-                         ? "On iOS 27, use Pair on this iPhone — no computer. Locus advertises a pairable host; confirm the 6-digit code under Settings › Privacy & Security › Developer Mode › Pair with Host. On older iOS, import an RPPairing file from idevice_pair (not a SideStore lockdown .mobiledevicepairing). LiveContainer: enable Fix File Picker on Locus, or use Paste / Share → LiveContainer → Locus."
-                         : "Import an RPPairing file from idevice_pair (not a SideStore lockdown .mobiledevicepairing). If the file picker fails (common in LiveContainer), enable Fix File Picker on the app, share the file into LiveContainer → Locus, or copy the plist and use Paste.")
+                         ? "iOS 27 可直接用「本机直接配对」，在系统 设置 › 隐私与安全性 › 开发者模式 › Pair with Host 输入 6 位码完成配对。更早系统请导入 idevice_pair 生成的 RPPairing 文件。"
+                         : "请导入 idevice_pair 生成的 RPPairing 文件（非 SideStore 普通配对文件）。若文件选择器无法打开，可复制文件内容后使用剪贴板粘贴。")
                 }
 
                 Section {
-                    TextField("Device tunnel IP", text: $tunnelIP)
+                    TextField("设备隧道 IP", text: $tunnelIP)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .onSubmit {
                             TunnelConfig.setTargetIP(tunnelIP)
                         }
-                    LabeledContent("Status") {
-                        Text(LocalDevVPN.isConnected ? "Connected" : "Not connected")
+                    LabeledContent("连接状态") {
+                        Text(LocalDevVPN.isConnected ? "已连接" : "未连接")
                             .foregroundStyle(LocalDevVPN.isConnected ? LocusTheme.statusGood : LocusTheme.statusWarn)
                     }
-                    Button("Save tunnel IP") {
+                    Button("保存隧道 IP") {
                         TunnelConfig.setTargetIP(tunnelIP)
                     }
                     Button {
@@ -86,26 +94,26 @@ struct SettingsView: View {
                         }
                     } label: {
                         Label(
-                            localDevVPNInstalled ? "Open LocalDevVPN" : "Get LocalDevVPN (App Store)",
+                            localDevVPNInstalled ? "打开 LocalDevVPN" : "前往 App Store 获取 LocalDevVPN",
                             systemImage: localDevVPNInstalled ? "lock.shield.fill" : "arrow.down.app.fill"
                         )
                     }
                 } header: {
-                    Text("Tunnel")
+                    Text("本地隧道 (LocalDevVPN)")
                 } footer: {
-                    Text("Connect LocalDevVPN before teleporting. Default tunnel IP is 10.7.0.1. Start a spoof on Wi‑Fi first; it can keep working on cellular afterward.")
+                    Text("定位前请先连接 LocalDevVPN，默认隧道 IP 为 10.7.0.1。建议先在 Wi‑Fi 下启动一次，之后切蜂窝流量也可继续维持。")
                 }
 
-                Section("Privacy") {
-                    Text("Fully on-device. Favorites and recents stay in UserDefaults. No analytics, no accounts, nothing uploaded.")
+                Section("隐私") {
+                    Text("所有定位与运动数据均在本地处理，收藏与历史仅保存在本机，无埋点、不上传任何数据。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
 
-                Section("About") {
-                    LabeledContent("Version", value: appVersion)
-                    LabeledContent("Engine", value: "idevice DVT location simulation")
-                    Text("Locus is free and open source (MIT). Location injection uses the MIT-licensed idevice FFI.")
+                Section("关于") {
+                    LabeledContent("版本", value: appVersion)
+                    LabeledContent("底层引擎", value: "idevice DVT + CoreMotion 计步")
+                    Text("基于 MIT 开源项目 Locus 二次开发，新增中国大陆坐标纠偏、经纬度输入与真人计步行走驱动。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -126,10 +134,10 @@ struct SettingsView: View {
                     .listRowSeparator(.hidden)
                 }
             }
-            .navigationTitle("Settings")
+            .navigationTitle("设置")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") {
+                    Button("完成") {
                         TunnelConfig.setTargetIP(tunnelIP)
                         dismiss()
                     }
@@ -179,9 +187,9 @@ struct PlacesView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("Favorites") {
+                Section("常用收藏") {
                     if session.favorites.isEmpty {
-                        Text("Star a pin from the map to save it.")
+                        Text("在地图上点星星图标即可收藏当前地点。")
                             .foregroundStyle(.secondary)
                     }
                     ForEach(session.favorites) { place in
@@ -190,22 +198,22 @@ struct PlacesView: View {
                                 Button(role: .destructive) {
                                     session.removeFavorite(place)
                                 } label: {
-                                    Label("Delete", systemImage: "trash.fill")
+                                    Label("删除", systemImage: "trash.fill")
                                 }
                                 Button {
                                     placeToRename = place
                                     renameText = place.name
                                 } label: {
-                                    Label("Rename", systemImage: "pencil")
+                                    Label("重命名", systemImage: "pencil")
                                 }
                                 .tint(.gray)
                             }
                     }
                 }
 
-                Section("Recents") {
+                Section("最近定位") {
                     if session.recents.isEmpty {
-                        Text("Teleports show up here.")
+                        Text("瞬移过的地点会显示在这里。")
                             .foregroundStyle(.secondary)
                     }
                     ForEach(session.recents) { place in
@@ -214,34 +222,34 @@ struct PlacesView: View {
                                 Button(role: .destructive) {
                                     session.removeRecent(place)
                                 } label: {
-                                    Label("Delete", systemImage: "trash.fill")
+                                    Label("删除", systemImage: "trash.fill")
                                 }
                             }
                     }
                 }
             }
-            .navigationTitle("Places")
+            .navigationTitle("收藏与历史")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
+                    Button("完成") { dismiss() }
                 }
             }
-            .alert("Rename Favorite", isPresented: Binding(
+            .alert("重命名收藏", isPresented: Binding(
                 get: { placeToRename != nil },
                 set: { if !$0 { placeToRename = nil } }
             )) {
-                TextField("Name", text: $renameText)
-                Button("Cancel", role: .cancel) {
+                TextField("名称", text: $renameText)
+                Button("取消", role: .cancel) {
                     placeToRename = nil
                 }
-                Button("Save") {
+                Button("保存") {
                     if let place = placeToRename {
                         session.renameFavorite(place, to: renameText)
                     }
                     placeToRename = nil
                 }
             } message: {
-                Text("Choose a name you’ll recognize later.")
+                Text("给这个地点起个方便记住的名字。")
             }
         }
     }

@@ -19,6 +19,7 @@ struct MapHomeView: View {
     @State private var showGPXImporter = false
     @State private var importAfterDismiss = false
     @State private var showWalkSheet = false
+    @State private var showCoordSheet = false
     @State private var drawnPath: [CLLocationCoordinate2D] = []
     @State private var drawMode = false
     @State private var pinSelected = false
@@ -90,7 +91,7 @@ struct MapHomeView: View {
                         }
                     }
                     if let sim = session.simulated {
-                        Annotation("Spoof", coordinate: sim) {
+                        Annotation("模拟点", coordinate: sim) {
                             ZStack {
                                 Circle().fill(LocusTheme.accent.opacity(0.25)).frame(width: 44, height: 44)
                                 Circle().fill(LocusTheme.accent).frame(width: 14, height: 14)
@@ -148,6 +149,14 @@ struct MapHomeView: View {
                            isRouting: isRouting)
                 .presentationDetents([.medium, .large])
         }
+        .sheet(isPresented: $showCoordSheet) {
+            CoordinateJumpSheet { coord in
+                withAnimation(.easeInOut(duration: 0.35)) {
+                    position = .region(MKCoordinateRegion(center: coord, latitudinalMeters: 1000, longitudinalMeters: 1000))
+                }
+            }
+            .presentationDetents([.medium, .large])
+        }
         .sheet(isPresented: $showRouteSheet, onDismiss: {
             if importAfterDismiss {
                 importAfterDismiss = false
@@ -203,28 +212,59 @@ struct MapHomeView: View {
                 locateButton
             }
             if !searchFocused {
-                Button {
-                    showWalkSheet = true
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "figure.walk.motion")
-                        if drive.running {
-                            Text(drive.mode.rawValue)
-                            Text("\(drive.steps) 步")
-                            Text(String(format: "%.2f m/s", drive.speed))
-                            Text(drive.status).lineLimit(1)
-                        } else {
-                            Text("计步行走")
+                HStack(spacing: 8) {
+                    Button {
+                        showWalkSheet = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "figure.walk.motion")
+                            if drive.running {
+                                Text(drive.mode.rawValue)
+                                Text("\(drive.steps) 步")
+                                Text(String(format: "%.2f m/s", drive.speed))
+                                Text(drive.status).lineLimit(1)
+                            } else {
+                                Text("计步行走")
+                            }
+                            Image(systemName: "chevron.up")
                         }
-                        Image(systemName: "chevron.up")
+                        .font(.footnote.weight(.semibold).monospacedDigit())
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 44)
+                        .locusGlass(.regular, in: Capsule())
                     }
-                    .font(.footnote.weight(.semibold).monospacedDigit())
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: 44)
-                    .locusGlass(.regular, in: Capsule())
+                    .buttonStyle(.plain)
+
+                    if !drive.running {
+                        Button {
+                            showCoordSheet = true
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "scope")
+                                Text("输坐标")
+                            }
+                            .font(.footnote.weight(.semibold))
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 44)
+                            .locusGlass(.regular, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Spacer(minLength: 0)
                 }
-                .buttonStyle(.plain)
-                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if drawMode && !drive.running {
+                    HStack(spacing: 6) {
+                        Image(systemName: "scribble.variable")
+                            .foregroundStyle(LocusTheme.accentSecondary)
+                        Text("画线模式：点地图添点（已点 \(drawnPath.count) 个）")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .locusGlass(.regular, in: Capsule())
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
         }
         .padding(.horizontal, 16)
@@ -236,11 +276,20 @@ struct MapHomeView: View {
         HStack(spacing: 10) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
-            TextField("Search places", text: $searchText)
+            TextField("搜索地点，或输入 纬度,经度", text: $searchText)
                 .textInputAutocapitalization(.words)
                 .focused($searchFocused)
                 .submitLabel(.search)
                 .onSubmit {
+                    if let parsed = CoordinateParser.parse(searchText) {
+                        session.pin = parsed
+                        pinPlaceName = nil
+                        withAnimation(.easeInOut(duration: 0.35)) {
+                            position = .region(MKCoordinateRegion(center: parsed, latitudinalMeters: 1000, longitudinalMeters: 1000))
+                        }
+                        searchText = ""
+                        search.query = ""
+                    }
                     searchFocused = false
                 }
                 .onChange(of: searchText) { _, value in
@@ -256,10 +305,10 @@ struct MapHomeView: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Clear and dismiss keyboard")
+                .accessibilityLabel("清除并收起键盘")
             }
             if searchFocused {
-                Button("Done") {
+                Button("完成") {
                     searchFocused = false
                 }
                 .font(.subheadline.weight(.semibold))
@@ -306,7 +355,7 @@ struct MapHomeView: View {
                 showRouteSheet = true
             }
             .disabled(drive.running)
-            chromeIconButton(drawMode ? "pencil.tip.crop.circle.badge.minus" : "pencil.tip.crop.circle") {
+            chromeIconButton(drawMode ? "xmark.circle.fill" : "scribble.variable") {
                 drawMode.toggle()
                 if !drawMode { drawnPath.removeAll() }
             }
@@ -409,7 +458,7 @@ struct MapHomeView: View {
     private func buildRoadRoute() {
         guard let start = routeStart ?? session.simulated ?? session.pin,
               let end = routeEnd else {
-            session.lastError = "Set a route start and end."
+            session.lastError = "请先设置路线起点和终点。"
             return
         }
         isRouting = true
@@ -434,7 +483,7 @@ struct MapHomeView: View {
     private func playRoute() {
         let path = routeCoords.isEmpty ? drawnPath : routeCoords
         guard path.count >= 2 else {
-            session.lastError = "Build or draw a route first."
+            session.lastError = "请先规划道路路线或在地图上画线。"
             return
         }
         showRouteSheet = false
@@ -467,7 +516,7 @@ struct MapHomeView: View {
     private func exportGPX() {
         let path = routeCoords.isEmpty ? drawnPath : routeCoords
         guard !path.isEmpty else {
-            session.lastError = "Nothing to export."
+            session.lastError = "当前没有可导出的路线。"
             return
         }
         let gpx = GPXCodec.export(path)

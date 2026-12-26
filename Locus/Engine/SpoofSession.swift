@@ -78,6 +78,11 @@ final class SpoofSession: ObservableObject {
     @Published var lastError: String?
     @Published var isBusy = false
     @Published var joystickActive = false
+    @Published var chinaCoordFix: Bool {
+        didSet {
+            UserDefaults.standard.set(chinaCoordFix, forKey: chinaCoordFixKey)
+        }
+    }
 
     @Published var favorites: [SavedPlace] = []
     @Published var recents: [SavedPlace] = []
@@ -97,10 +102,22 @@ final class SpoofSession: ObservableObject {
 
     private let favoritesKey = "locus.favorites"
     private let recentsKey = "locus.recents"
+    private let chinaCoordFixKey = "locus.chinaCoordFix"
 
     init() {
+        if UserDefaults.standard.object(forKey: chinaCoordFixKey) == nil {
+            chinaCoordFix = true
+        } else {
+            chinaCoordFix = UserDefaults.standard.bool(forKey: chinaCoordFixKey)
+        }
         favorites = SavedPlace.load(key: favoritesKey)
         recents = SavedPlace.load(key: recentsKey)
+    }
+
+    /// Converts Apple Maps Mainland China GCJ-02 display coordinates to true WGS-84 before
+    /// injecting into iOS `locationd`, eliminating the ~300-600m southeast offset.
+    func deviceCoordinate(for mapCoord: CLLocationCoordinate2D) -> CLLocationCoordinate2D {
+        chinaCoordFix ? ChinaCoordTransform.gcj02ToWgs84(mapCoord) : mapCoord
     }
 
     var isSpoofing: Bool {
@@ -362,9 +379,10 @@ final class SpoofSession: ObservableObject {
         }
         let pairingPath = pairing.pairingPath
         let targetIP = TunnelConfig.targetIP
+        let deviceCoord = deviceCoordinate(for: coordinate)
         let result = await runSetOnQueue(
-            latitude: coordinate.latitude,
-            longitude: coordinate.longitude,
+            latitude: deviceCoord.latitude,
+            longitude: deviceCoord.longitude,
             pairingPath: pairingPath,
             deviceIP: targetIP
         )
@@ -406,9 +424,10 @@ final class SpoofSession: ObservableObject {
             status = .connecting
         }
         isBusy = true
+        let deviceCoord = deviceCoordinate(for: coordinate)
         let result = LocationEngine.set(
-            latitude: coordinate.latitude,
-            longitude: coordinate.longitude,
+            latitude: deviceCoord.latitude,
+            longitude: deviceCoord.longitude,
             pairingPath: pairing.pairingPath,
             deviceIP: TunnelConfig.targetIP
         )
@@ -467,9 +486,10 @@ final class SpoofSession: ObservableObject {
                 defer {
                     if self.activeWriteOp == opID { self.activeWriteOp = nil }
                 }
+                let deviceCoord = self.deviceCoordinate(for: sim)
                 let result = await self.runSetOnQueue(
-                    latitude: sim.latitude,
-                    longitude: sim.longitude,
+                    latitude: deviceCoord.latitude,
+                    longitude: deviceCoord.longitude,
                     pairingPath: pairing.pairingPath,
                     deviceIP: TunnelConfig.targetIP
                 )

@@ -158,6 +158,25 @@ struct WalkReplay {
         expect(!interrupted.commitTick(oldPlan), "stale revision commitTick must be rejected")
         near(interrupted.pendingDistanceMeters, 1.4, "old commit must not consume recovered distance", tolerance: 1e-4)
 
-        print("Walk replay passed (all 11 groups / 19+ edge cases verified under -O)")
+        // 12. China GCJ-02 <-> WGS-84 exact roundtrip & overseas passthrough + CoordinateParser
+        let tongrenGcj = CLLocationCoordinate2D(latitude: 27.7382, longitude: 109.2057)
+        let tongrenWgs = ChinaCoordTransform.gcj02ToWgs84(tongrenGcj)
+        expect(tongrenWgs.longitude < tongrenGcj.longitude - 0.002, "China WGS-84 shifts west of GCJ-02")
+        let tongrenBack = ChinaCoordTransform.wgs84ToGcj02(tongrenWgs)
+        near(tongrenBack.latitude, tongrenGcj.latitude, "GCJ->WGS->GCJ lat exact", tolerance: 1e-7)
+        near(tongrenBack.longitude, tongrenGcj.longitude, "GCJ->WGS->GCJ lng exact", tolerance: 1e-7)
+
+        let tokyo = CLLocationCoordinate2D(latitude: 35.6595, longitude: 139.7005)
+        let tokyoOut = ChinaCoordTransform.gcj02ToWgs84(tokyo)
+        near(tokyoOut.latitude, tokyo.latitude, "overseas untouched lat", tolerance: 1e-9)
+        near(tokyoOut.longitude, tokyo.longitude, "overseas untouched lng", tolerance: 1e-9)
+
+        let parsedCn = CoordinateParser.parse("27.7382，109.2057")
+        expect(parsedCn != nil, "parses Chinese comma coordinate")
+        near(parsedCn!.latitude, 27.7382, "parsed lat")
+        near(parsedCn!.longitude, 109.2057, "parsed lng")
+        expect(CoordinateParser.parse("95, 109") == nil, "rejects out-of-range lat")
+
+        print("Walk replay passed (all 12 groups / 22+ edge cases verified under -O)")
     }
 }
