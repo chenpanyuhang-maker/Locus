@@ -7,6 +7,9 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		79114E1D39BF4EC6AF201101 /* PedometerDriveEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 79114E1D39BF4EC6AF201201 /* PedometerDriveEngine.swift */; };
+		79114E1D39BF4EC6AF201102 /* WalkDriveSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 79114E1D39BF4EC6AF201202 /* WalkDriveSheet.swift */; };
+		79114E1D39BF4EC6AF201103 /* CoreMotion.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 79114E1D39BF4EC6AF201203 /* CoreMotion.framework */; };
 		0C78ABD1E0B70A0732F7EE2F /* PairOnDeviceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE84038C9223A84BAFFAE233 /* PairOnDeviceView.swift */; };
 		170627CC7AAA8335B2A3277F /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = D8943CD40A866E202F7964F6 /* AppIcon.icon */; };
 		1A9609434342E76342B42B54 /* LocusEasterEggView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 361C48381EA09BB299BD110E /* LocusEasterEggView.swift */; };
@@ -35,6 +38,9 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		79114E1D39BF4EC6AF201201 /* PedometerDriveEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PedometerDriveEngine.swift; sourceTree = "<group>"; };
+		79114E1D39BF4EC6AF201202 /* WalkDriveSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WalkDriveSheet.swift; sourceTree = "<group>"; };
+		79114E1D39BF4EC6AF201203 /* CoreMotion.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreMotion.framework; path = System/Library/Frameworks/CoreMotion.framework; sourceTree = SDKROOT; };
 		03DE64DA7097F210F1075553 /* LocusApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocusApp.swift; sourceTree = "<group>"; };
 		0E1C1367D937C33DF4F1FBE6 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		1FC0C702516F159A7EF6D853 /* RouteBuilder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RouteBuilder.swift; sourceTree = "<group>"; };
@@ -65,6 +71,17 @@
 		FE9BF680256F4FF39E4FECB0 /* idevice.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = idevice.h; sourceTree = "<group>"; };
 		FF1AF0F32E88B4227CA45694 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		79114E1D39BF4EC6AF201301 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				79114E1D39BF4EC6AF201103 /* CoreMotion.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
 		04819CB404D166B850594890 /* Settings */ = {
@@ -107,6 +124,7 @@
 			children = (
 				797AA07D5CE5A7FD9D385F5F /* MapDropPin.swift */,
 				F714A23C4C718E67E978565F /* MapHomeView.swift */,
+				79114E1D39BF4EC6AF201202 /* WalkDriveSheet.swift */,
 				FF1AF0F32E88B4227CA45694 /* RootView.swift */,
 			);
 			path = Map;
@@ -136,6 +154,7 @@
 			isa = PBXGroup;
 			children = (
 				D8943CD40A866E202F7964F6 /* AppIcon.icon */,
+				79114E1D39BF4EC6AF201203 /* CoreMotion.framework */,
 				B9D7C7183910882434437EA5 /* Locus */,
 				A3FB89DD9A662FFEED373A60 /* Vendor */,
 				1034C21D9930A5F35D463962 /* Products */,
@@ -170,6 +189,7 @@
 				1FC0C702516F159A7EF6D853 /* RouteBuilder.swift */,
 				6DF917A85B507FDDCF382E2F /* SilentAudioKeepAlive.swift */,
 				C6C3F15BC482A2CBF13B1EA6 /* SpoofSession.swift */,
+				79114E1D39BF4EC6AF201201 /* PedometerDriveEngine.swift */,
 			);
 			path = Engine;
 			sourceTree = "<group>";
@@ -222,6 +242,7 @@
 			buildConfigurationList = 499F5785D4491853643B4C0D /* Build configuration list for PBXNativeTarget "Locus" */;
 			buildPhases = (
 				3D126E6D0964BF8D319384BC /* Sources */,
+				79114E1D39BF4EC6AF201301 /* Frameworks */,
 				DD475AF090311C77FAF727EA /* Resources */,
 			);
 			buildRules = (
@@ -308,6 +329,8 @@
 				F42C461AA339262E17E26A10 /* SetupFlowView.swift in Sources */,
 				F8A8DEF1249AB260C4FF901A /* SilentAudioKeepAlive.swift in Sources */,
 				EA7795A0D36F3F0AFA464944 /* SpoofSession.swift in Sources */,
+				79114E1D39BF4EC6AF201101 /* PedometerDriveEngine.swift in Sources */,
+				79114E1D39BF4EC6AF201102 /* WalkDriveSheet.swift in Sources */,
 				1CBCD6A08AA473AB0CB526CA /* Theme.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

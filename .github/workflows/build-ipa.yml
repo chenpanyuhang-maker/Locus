@@ -1,0 +1,152 @@
+name: Build unsigned Locus IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, walk-drive]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: locus-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          lfs: true
+
+      - name: Select highest compatible Xcode (>= 26)
+        run: |
+          set -euo pipefail
+          unset DEVELOPER_DIR SDKROOT
+
+          select_xcode() {
+            local allow_prerelease="$1"
+            local best_dir="" best_version="" best_sdk="" best_score=-1
+            shopt -s nullglob
+            for app in /Applications/Xcode*.app; do
+              local dev="$app/Contents/Developer"
+              [[ -x "$dev/usr/bin/xcodebuild" ]] || continue
+              if [[ "$allow_prerelease" == "false" ]]; then
+                case "$app" in
+                  *[Bb]eta*|*[Rr][Cc]*) continue ;;
+                esac
+              fi
+              local version sdk
+              version="$(DEVELOPER_DIR="$dev" xcodebuild -version 2>/dev/null | awk '$1 == "Xcode" { print $2 }' || true)"
+              sdk="$(DEVELOPER_DIR="$dev" xcrun --no-cache --sdk iphoneos --show-sdk-version 2>/dev/null || true)"
+              [[ "$version" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || continue
+              [[ "$sdk" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || continue
+              IFS=. read -r major minor patch <<< "$version"
+              minor="${minor:-0}"
+              patch="${patch:-0}"
+              local sdk_major="${sdk%%.*}"
+              echo "Found Xcode $version (iOS SDK $sdk) at $app" >&2
+              (( 10#$major >= 26 && 10#$sdk_major >= 26 )) || continue
+              local score=$((10#$major * 1000000 + 10#$minor * 1000 + 10#$patch))
+              if (( score > best_score )); then
+                best_score="$score"
+                best_dir="$dev"
+                best_version="$version"
+                best_sdk="$sdk"
+              fi
+            done
+            if [[ -n "$best_dir" ]]; then
+              printf '%s|%s|%s\n' "$best_dir" "$best_version" "$best_sdk"
+            fi
+          }
+
+          chosen="$(select_xcode false)"
+          if [[ -z "$chosen" ]]; then
+            chosen="$(select_xcode true)"
+          fi
+          if [[ -z "$chosen" ]]; then
+            echo "::error::No Xcode with iPhoneOS SDK >= 26 found on runner"
+            ls -la /Applications
+            exit 1
+          fi
+
+          IFS='|' read -r best_dir best_version best_sdk <<< "$chosen"
+          sudo xcode-select -s "$best_dir"
+          echo "DEVELOPER_DIR=$best_dir" >> "$GITHUB_ENV"
+          echo "Selected Xcode $best_version (iOS SDK $best_sdk) at $best_dir"
+          DEVELOPER_DIR="$best_dir" xcodebuild -version
+          actual_sdk="$(DEVELOPER_DIR="$best_dir" xcrun --no-cache --sdk iphoneos --show-sdk-version)"
+          [[ "$actual_sdk" == "$best_sdk" ]] || {
+            echo "::error::Unexpected active iOS SDK $actual_sdk (expected $best_sdk)"
+            exit 1
+          }
+
+      - name: Check native idevice library and project integrity
+        run: |
+          set -euo pipefail
+          lib=Vendor/idevice/libidevice_ffi.a
+          test -s "$lib"
+          test -s Vendor/idevice/idevice.h
+          test -s Vendor/idevice/module.modulemap
+          if grep -aq '^version https://git-lfs.github.com/spec/v1' "$lib"; then
+            echo "::error::The idevice archive is an unresolved LFS pointer"
+            exit 1
+          fi
+          echo "05e6f58f082ee9f866a60763debe9b016e003005d424ac227b8d459686a2b575  $lib" | shasum -a 256 -c -
+          xcrun lipo -info "$lib"
+          xcrun lipo "$lib" -verify_arch arm64
+          plutil -lint Locus/Resources/Info.plist
+          plutil -lint Locus.xcodeproj/project.pbxproj
+
+      - name: Replay sensor batches, soft recovery, and single-flight edge cases
+        run: |
+          set -euo pipefail
+          xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -O \
+            Locus/Engine/PedometerDriveEngine.swift Tests/WalkReplay.swift \
+            -o "$RUNNER_TEMP/walk-replay"
+          "$RUNNER_TEMP/walk-replay"
+
+      - name: Build Release for iPhone without signing
+        run: |
+          set -euo pipefail
+          xcodebuild -project Locus.xcodeproj -target Locus \
+            -configuration Release -sdk iphoneos \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            SYMROOT="$RUNNER_TEMP/products" OBJROOT="$RUNNER_TEMP/objects" \
+            CONFIGURATION_BUILD_DIR="$RUNNER_TEMP/device" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" CODE_SIGN_ENTITLEMENTS="" \
+            build
+
+      - name: Validate and package Payload/Locus.app
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/device/Locus.app"
+          test -x "$app/Locus"
+          xcrun lipo "$app/Locus" -verify_arch arm64
+          plutil -lint "$app/Info.plist"
+          plutil -extract NSMotionUsageDescription raw -o - "$app/Info.plist"
+          if codesign --verify "$app" 2>/dev/null; then
+            echo "::error::Unexpected code signature"
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          ditto "$app" "$RUNNER_TEMP/ipa/Payload/Locus.app"
+          cd "$RUNNER_TEMP/ipa"
+          /usr/bin/zip -qry "$GITHUB_WORKSPACE/Locus-Walk-unsigned.ipa" Payload
+          cd "$GITHUB_WORKSPACE"
+          unzip -tq Locus-Walk-unsigned.ipa
+          shasum -a 256 Locus-Walk-unsigned.ipa >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: Locus-Walk-unsigned.ipa
+          archive: false
+          if-no-files-found: error
+          retention-days: 7

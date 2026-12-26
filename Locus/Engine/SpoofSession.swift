@@ -89,6 +89,11 @@ final class SpoofSession: ObservableObject {
     private var backgroundTask = UIBackgroundTaskIdentifier.invalid
     private var joystickVector: CGVector = .zero
     private let locationKeeper = BackgroundKeepAlive()
+    private var sessionGeneration: UInt64 = 0
+    private var operationCounter: UInt64 = 0
+    private var activeWriteOp: UInt64?
+    private var latestWriteOp: UInt64 = 0
+    let walkDrive = PedometerDriveEngine()
 
     private let favoritesKey = "locus.favorites"
     private let recentsKey = "locus.recents"
@@ -109,31 +114,62 @@ final class SpoofSession: ObservableObject {
             lastError = "Import an RPPairing file in Settings first."
             return
         }
+        cancelMovement()
         pin = coordinate
         apply(coordinate, pairing: pairing, markRecent: true)
     }
 
-    func stop(pairing: PairingStore) {
+    private func cancelMovement() {
+        sessionGeneration &+= 1
+        activeWriteOp = nil
+        isBusy = false
         routeTask?.cancel()
         routeTask = nil
         stopJoystick()
+        walkDrive.stop()
+    }
+
+    func startWalking(route: WalkRoute?, origin: CLLocationCoordinate2D, stride: Double,
+                      fixedHeading: Double?, pairing: PairingStore) {
+        guard pairing.hasPairingFile else {
+            lastError = "请先完成 Locus 配对。"
+            return
+        }
+        cancelMovement()
+        let walkGeneration = sessionGeneration
+        walkDrive.start(route: route, origin: origin, stride: stride, fixedHeading: fixedHeading) {
+            [weak self] coordinate, first in
+            guard let self, pairing.hasPairingFile, self.sessionGeneration == walkGeneration else { return .failed }
+            return await self.applyWalk(coordinate, pairing: pairing, markRecent: first, expectedGeneration: walkGeneration)
+        }
+    }
+
+    func stop(pairing: PairingStore) {
+        cancelMovement()
         stopResend()
         stopHealth()
         isBusy = true
-        let result = LocationEngine.clear()
-        isBusy = false
-        switch result {
-        case .success:
-            simulated = nil
-            status = .idle
-            endBackground()
-            // Keep location updates running so the map puck / locate button
-            // can return to the real GPS fix (not the leftover pin).
-            locationKeeper.start()
-        case .failure(let error):
-            lastError = error.localizedDescription
-            status = .dropped(error.localizedDescription)
-            postDropNotification(error.localizedDescription)
+        let stopGeneration = sessionGeneration
+        // Synchronously enqueue clearLocked() on LocationEngine's serial FIFO queue so any
+        // subsequent session's setAsync() is strictly ordered AFTER this clear.
+        LocationEngine.enqueueClear { [weak self] result in
+            Task { @MainActor [weak self] in
+                guard let self, self.sessionGeneration == stopGeneration else { return }
+                self.isBusy = false
+                switch result {
+                case .success:
+                    self.simulated = nil
+                    self.status = .idle
+                    self.endBackground()
+                    // Keep location updates running so the map puck / locate button
+                    // can return to the real GPS fix (not the leftover pin).
+                    self.locationKeeper.start()
+                case .failure(let error):
+                    self.lastError = error.localizedDescription
+                    self.status = .dropped(error.localizedDescription)
+                    self.postDropNotification(error.localizedDescription)
+                }
+            }
         }
     }
 
@@ -157,8 +193,10 @@ final class SpoofSession: ObservableObject {
             lastError = "Drop a pin or teleport somewhere before using the joystick."
             return
         }
+        cancelMovement()
         if simulated == nil {
             apply(start, pairing: pairing, markRecent: false)
+            guard status == .active else { return }
         }
         joystickActive = true
         joystickTimer?.invalidate()
@@ -182,15 +220,12 @@ final class SpoofSession: ObservableObject {
 
     func followRoute(_ coordinates: [CLLocationCoordinate2D], pairing: PairingStore) {
         guard pairing.hasPairingFile, coordinates.count >= 2 else { return }
-        routeTask?.cancel()
-        stopJoystick()
+        cancelMovement()
         let mode = travelMode
-        routeTask = Task { [weak self] in
-            guard let self else { return }
+        routeTask = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled else { return }
             var previous = coordinates[0]
-            await MainActor.run {
-                self.apply(previous, pairing: pairing, markRecent: true)
-            }
+            self.apply(previous, pairing: pairing, markRecent: true)
             for next in coordinates.dropFirst() {
                 if Task.isCancelled { break }
                 let distance = CLLocation(latitude: previous.latitude, longitude: previous.longitude)
@@ -208,9 +243,8 @@ final class SpoofSession: ObservableObject {
                     )
                     let delay = stepMeters / speed
                     try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-                    await MainActor.run {
-                        self.apply(coord, pairing: pairing, markRecent: false)
-                    }
+                    guard !Task.isCancelled else { return }
+                    self.apply(coord, pairing: pairing, markRecent: false)
                 }
                 previous = next
             }
@@ -287,7 +321,87 @@ final class SpoofSession: ObservableObject {
         return false
     }
 
+    /// Enqueues `setLocked` synchronously on `@MainActor` before suspending so FIFO ordering
+    /// against `enqueueClear` is exact with zero executor-hop race.
+    private func runSetOnQueue(
+        latitude: Double,
+        longitude: Double,
+        pairingPath: String,
+        deviceIP: String
+    ) async -> Result<Void, LocationEngineError> {
+        await withCheckedContinuation { continuation in
+            LocationEngine.enqueueSet(
+                latitude: latitude,
+                longitude: longitude,
+                pairingPath: pairingPath,
+                deviceIP: deviceIP
+            ) { result in
+                continuation.resume(returning: result)
+            }
+        }
+    }
+
+    private func applyWalk(
+        _ coordinate: CLLocationCoordinate2D,
+        pairing: PairingStore,
+        markRecent: Bool,
+        expectedGeneration: UInt64
+    ) async -> WalkWriteResult {
+        guard sessionGeneration == expectedGeneration else { return .failed }
+        guard activeWriteOp == nil else { return .busy }
+        let needsSetup = status != .active || resendTimer == nil || healthTimer == nil
+        if status == .idle || status.isDropped {
+            status = .connecting
+        }
+        operationCounter &+= 1
+        let opID = operationCounter
+        activeWriteOp = opID
+        latestWriteOp = opID
+        defer {
+            if activeWriteOp == opID { activeWriteOp = nil }
+        }
+        let pairingPath = pairing.pairingPath
+        let targetIP = TunnelConfig.targetIP
+        let result = await runSetOnQueue(
+            latitude: coordinate.latitude,
+            longitude: coordinate.longitude,
+            pairingPath: pairingPath,
+            deviceIP: targetIP
+        )
+        guard sessionGeneration == expectedGeneration else { return .failed }
+        isBusy = false
+        switch result {
+        case .success:
+            simulated = coordinate
+            pin = coordinate
+            status = .active
+            lastError = nil
+            beginBackground()
+            if needsSetup {
+                locationKeeper.start()
+                startResend(pairing: pairing)
+                startHealth(pairing: pairing)
+            }
+            if markRecent {
+                pushRecent(coordinate)
+            }
+            return .committed
+        case .failure(let error):
+            lastError = error.localizedDescription
+            if simulated != nil {
+                status = .dropped(error.localizedDescription)
+                postDropNotification(error.localizedDescription)
+            } else {
+                status = .idle
+            }
+            return .failed
+        }
+    }
+
     private func apply(_ coordinate: CLLocationCoordinate2D, pairing: PairingStore, markRecent: Bool) {
+        operationCounter &+= 1
+        latestWriteOp = operationCounter
+        let needsSetup = status != .active || resendTimer == nil || healthTimer == nil
         if status == .idle || status.isDropped {
             status = .connecting
         }
@@ -306,9 +420,11 @@ final class SpoofSession: ObservableObject {
             status = .active
             lastError = nil
             beginBackground()
-            locationKeeper.start()
-            startResend(pairing: pairing)
-            startHealth(pairing: pairing)
+            if needsSetup {
+                locationKeeper.start()
+                startResend(pairing: pairing)
+                startHealth(pairing: pairing)
+            }
             if markRecent {
                 pushRecent(coordinate)
             }
@@ -340,13 +456,29 @@ final class SpoofSession: ObservableObject {
         resendTimer?.invalidate()
         resendTimer = Timer.scheduledTimer(withTimeInterval: 8, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, let sim = self.simulated else { return }
-                _ = LocationEngine.set(
+                guard let self, self.resendTimer != nil, self.status == .active,
+                      self.activeWriteOp == nil,
+                      let sim = self.simulated else { return }
+                let gen = self.sessionGeneration
+                self.operationCounter &+= 1
+                let opID = self.operationCounter
+                self.activeWriteOp = opID
+                self.latestWriteOp = opID
+                defer {
+                    if self.activeWriteOp == opID { self.activeWriteOp = nil }
+                }
+                let result = await self.runSetOnQueue(
                     latitude: sim.latitude,
                     longitude: sim.longitude,
                     pairingPath: pairing.pairingPath,
                     deviceIP: TunnelConfig.targetIP
                 )
+                guard self.sessionGeneration == gen, self.resendTimer != nil, self.latestWriteOp == opID else { return }
+                if case .failure(let error) = result {
+                    self.walkDrive.stop("连接中断，已停止计步")
+                    self.status = .dropped(error.localizedDescription)
+                    self.postDropNotification(error.localizedDescription)
+                }
             }
         }
     }
@@ -360,13 +492,16 @@ final class SpoofSession: ObservableObject {
         healthTimer?.invalidate()
         healthTimer = Timer.scheduledTimer(withTimeInterval: 12, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, let sim = self.simulated else { return }
+                guard let self, self.healthTimer != nil,
+                      self.activeWriteOp == nil,
+                      let sim = self.simulated else { return }
+                let gen = self.sessionGeneration
                 if case .dropped = self.status {
                     self.status = .reconnecting
-                    self.apply(sim, pairing: pairing, markRecent: false)
+                    _ = await self.applyWalk(sim, pairing: pairing, markRecent: false, expectedGeneration: gen)
                 } else if !LocationEngine.isSessionActive, self.isSpoofing {
                     self.status = .reconnecting
-                    self.apply(sim, pairing: pairing, markRecent: false)
+                    _ = await self.applyWalk(sim, pairing: pairing, markRecent: false, expectedGeneration: gen)
                 }
             }
         }

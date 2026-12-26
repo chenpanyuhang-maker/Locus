@@ -1,7 +1,9 @@
 import MapKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct MapHomeView: View {
+    @ObservedObject var drive: PedometerDriveEngine
     @EnvironmentObject private var session: SpoofSession
     @EnvironmentObject private var pairing: PairingStore
 
@@ -15,6 +17,8 @@ struct MapHomeView: View {
     @State private var isRouting = false
     @State private var showRouteSheet = false
     @State private var showGPXImporter = false
+    @State private var importAfterDismiss = false
+    @State private var showWalkSheet = false
     @State private var drawnPath: [CLLocationCoordinate2D] = []
     @State private var drawMode = false
     @State private var pinSelected = false
@@ -94,11 +98,14 @@ struct MapHomeView: View {
                             }
                         }
                     }
-                    if routeCoords.count > 1 {
+                    if drive.running, let route = drive.route {
+                        MapPolyline(coordinates: route.points)
+                            .stroke(LocusTheme.accent, lineWidth: 5)
+                    } else if routeCoords.count > 1 {
                         MapPolyline(coordinates: routeCoords)
                             .stroke(LocusTheme.accent, lineWidth: 5)
                     }
-                    if drawnPath.count > 1 {
+                    if drawnPath.count > 1 && !drive.running {
                         MapPolyline(coordinates: drawnPath)
                             .stroke(LocusTheme.accentSecondary, style: StrokeStyle(lineWidth: 4, dash: [6, 4]))
                     }
@@ -107,7 +114,7 @@ struct MapHomeView: View {
                 .mapControlVisibility(.hidden)
                 .onTapGesture { point in
                     searchFocused = false
-                    guard !suppressNextMapTap, !isDraggingPin else { return }
+                    guard !drive.running, !suppressNextMapTap, !isDraggingPin else { return }
                     pinSelected = false
                     placePin(at: point, proxy: proxy)
                 }
@@ -118,6 +125,11 @@ struct MapHomeView: View {
         }
         .onAppear {
             session.startLocationUpdates()
+        }
+        .onChange(of: pairing.hasPairingFile) { _, available in
+            if !available {
+                session.stop(pairing: pairing)
+            }
         }
         .onChange(of: session.pin?.latitude) { _, newValue in
             if newValue == nil { pinSelected = false }
@@ -131,16 +143,30 @@ struct MapHomeView: View {
                 importGPX(url)
             }
         }
-        .sheet(isPresented: $showRouteSheet) {
+        .sheet(isPresented: $showWalkSheet) {
+            WalkDriveSheet(drive: drive, path: drawnPath.count >= 2 ? drawnPath : routeCoords,
+                           isRouting: isRouting)
+                .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showRouteSheet, onDismiss: {
+            if importAfterDismiss {
+                importAfterDismiss = false
+                showGPXImporter = true
+            }
+        }) {
             RoutePlannerSheet(
                 start: $routeStart,
                 end: $routeEnd,
                 isRouting: $isRouting,
                 onBuild: buildRoadRoute,
                 onPlay: playRoute,
-                onImportGPX: { showGPXImporter = true },
+                onImportGPX: {
+                    importAfterDismiss = true
+                    showRouteSheet = false
+                },
                 onExportGPX: exportGPX,
                 onUseDrawn: {
+                    guard drawnPath.count >= 2 else { return }
                     routeCoords = RouteBuilder.sample(coordinates: drawnPath, every: 10)
                     drawnPath.removeAll()
                     drawMode = false
@@ -175,6 +201,30 @@ struct MapHomeView: View {
                 mapChromeButtons
                 Spacer(minLength: 0)
                 locateButton
+            }
+            if !searchFocused {
+                Button {
+                    showWalkSheet = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "figure.walk.motion")
+                        if drive.running {
+                            Text(drive.mode.rawValue)
+                            Text("\(drive.steps) 步")
+                            Text(String(format: "%.2f m/s", drive.speed))
+                            Text(drive.status).lineLimit(1)
+                        } else {
+                            Text("计步行走")
+                        }
+                        Image(systemName: "chevron.up")
+                    }
+                    .font(.footnote.weight(.semibold).monospacedDigit())
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 44)
+                    .locusGlass(.regular, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding(.horizontal, 16)
@@ -255,11 +305,13 @@ struct MapHomeView: View {
             chromeIconButton("point.topleft.down.to.point.bottomright.curvepath") {
                 showRouteSheet = true
             }
+            .disabled(drive.running)
             chromeIconButton(drawMode ? "pencil.tip.crop.circle.badge.minus" : "pencil.tip.crop.circle") {
                 drawMode.toggle()
                 if !drawMode { drawnPath.removeAll() }
             }
             .foregroundStyle(drawMode ? LocusTheme.accentSecondary : .primary)
+            .disabled(drive.running)
 
             if session.pin != nil {
                 chromeIconButton("star.circle") {
@@ -366,6 +418,8 @@ struct MapHomeView: View {
                 let coords = try await RouteBuilder.roadRoute(from: start, to: end, mode: session.travelMode)
                 await MainActor.run {
                     routeCoords = coords
+                    drawnPath.removeAll()
+                    drawMode = false
                     isRouting = false
                 }
             } catch {
@@ -388,8 +442,18 @@ struct MapHomeView: View {
     }
 
     private func importGPX(_ url: URL) {
+        guard !drive.running else {
+            session.lastError = "请先结束计步再导入路线。"
+            return
+        }
         do {
             let coords = try GPXCodec.parse(url)
+            guard coords.count >= 2, coords.allSatisfy({ CLLocationCoordinate2DIsValid($0) }) else {
+                session.lastError = "GPX 需要至少两个有效坐标。"
+                return
+            }
+            drawnPath.removeAll()
+            drawMode = false
             routeCoords = RouteBuilder.sample(coordinates: coords, every: 10)
             if let first = coords.first {
                 session.pin = first

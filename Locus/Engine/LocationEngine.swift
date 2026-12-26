@@ -1,5 +1,6 @@
 import Foundation
 import idevice
+import os
 
 enum LocationEngineError: LocalizedError {
     case invalidIP
@@ -41,11 +42,13 @@ enum LocationEngineError: LocalizedError {
 /// Thin Swift wrapper around idevice’s DVT location simulation (injects into locationd).
 enum LocationEngine {
     private static let queue = DispatchQueue(label: "com.chrismack.locus.location", qos: .userInitiated)
+    private static let activeLock = OSAllocatedUnfairLock(initialState: false)
 
-    private static var adapter: OpaquePointer?
-    private static var handshake: OpaquePointer?
-    private static var remoteServer: OpaquePointer?
-    private static var locationSimulation: OpaquePointer?
+    // All FFI handles are exclusively mutated and read inside `queue`.
+    nonisolated(unsafe) private static var adapter: OpaquePointer?
+    nonisolated(unsafe) private static var handshake: OpaquePointer?
+    nonisolated(unsafe) private static var remoteServer: OpaquePointer?
+    nonisolated(unsafe) private static var locationSimulation: OpaquePointer?
 
     private static let ok: Int32 = 0
     private static let invalidIP: Int32 = 1
@@ -56,7 +59,9 @@ enum LocationEngine {
     private static let locationSet: Int32 = 11
     private static let locationClear: Int32 = 12
 
-    static var isSessionActive: Bool { locationSimulation != nil }
+    static var isSessionActive: Bool {
+        activeLock.withLock { $0 }
+    }
 
     static func set(latitude: Double, longitude: Double, pairingPath: String, deviceIP: String) -> Result<Void, LocationEngineError> {
         var result: Result<Void, LocationEngineError> = .failure(.locationSet)
@@ -65,6 +70,22 @@ enum LocationEngine {
             result = code == ok ? .success(()) : .failure(.from(code: code))
         }
         return result
+    }
+
+    /// Synchronously enqueues `setLocked()` on the serial FFI queue without blocking the caller,
+    /// guaranteeing strict FIFO ordering relative to `enqueueClear` with zero executor-hop race.
+    static func enqueueSet(
+        latitude: Double,
+        longitude: Double,
+        pairingPath: String,
+        deviceIP: String,
+        completion: @escaping @Sendable (Result<Void, LocationEngineError>) -> Void
+    ) {
+        queue.async {
+            let code = setLocked(latitude: latitude, longitude: longitude, pairingPath: pairingPath, deviceIP: deviceIP)
+            let result: Result<Void, LocationEngineError> = code == ok ? .success(()) : .failure(.from(code: code))
+            completion(result)
+        }
     }
 
     static func clear() -> Result<Void, LocationEngineError> {
@@ -76,7 +97,18 @@ enum LocationEngine {
         return result
     }
 
+    /// Synchronously enqueues `clearLocked()` on the serial FFI queue without blocking the caller,
+    /// guaranteeing FIFO ordering before any subsequent `setAsync` call from a new session.
+    static func enqueueClear(completion: @escaping @Sendable (Result<Void, LocationEngineError>) -> Void) {
+        queue.async {
+            let code = clearLocked()
+            let result: Result<Void, LocationEngineError> = code == ok ? .success(()) : .failure(.from(code: code))
+            completion(result)
+        }
+    }
+
     private static func cleanup() {
+        activeLock.withLock { $0 = false }
         if let locationSimulation {
             location_simulation_free(locationSimulation)
             self.locationSimulation = nil
@@ -101,6 +133,7 @@ enum LocationEngine {
                 idevice_error_free(err)
                 cleanup()
             } else {
+                activeLock.withLock { $0 = true }
                 return ok
             }
         }
@@ -158,11 +191,16 @@ enum LocationEngine {
             cleanup()
             return locationSet
         }
+        activeLock.withLock { $0 = true }
         return ok
     }
 
     private static func clearLocked() -> Int32 {
-        guard let locationSimulation else { return locationClear }
+        // Idempotent when stopped before an initial handle is created.
+        guard let locationSimulation else {
+            cleanup()
+            return ok
+        }
         let err = location_simulation_clear(locationSimulation)
         cleanup()
         if let err {

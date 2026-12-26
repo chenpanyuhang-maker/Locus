@@ -20,6 +20,8 @@ targets:
   Locus:
     type: application
     platform: iOS
+    dependencies:
+      - sdk: CoreMotion.framework
     sources:
       - path: Locus
         excludes:
