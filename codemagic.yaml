@@ -1,0 +1,58 @@
+workflows:
+  locus-walk-unsigned-ipa:
+    name: Build unsigned Locus-Walk IPA
+    max_build_duration: 30
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+    scripts:
+      - name: Check Xcode and native idevice library
+        script: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          lib=Vendor/idevice/libidevice_ffi.a
+          test -s "$lib"
+          test -s Vendor/idevice/idevice.h
+          test -s Vendor/idevice/module.modulemap
+          echo "05e6f58f082ee9f866a60763debe9b016e003005d424ac227b8d459686a2b575  $lib" | shasum -a 256 -c -
+          xcrun lipo "$lib" -verify_arch arm64
+          plutil -lint Locus/Resources/Info.plist
+          plutil -lint Locus.xcodeproj/project.pbxproj
+
+      - name: Run 12-group Swift algorithm & China coordinate replay tests (-O)
+        script: |
+          set -euo pipefail
+          xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -O \
+            Locus/Engine/PedometerDriveEngine.swift Tests/WalkReplay.swift \
+            -o /tmp/walk-replay
+          /tmp/walk-replay
+
+      - name: Build unsigned Release IPA for iPhone (arm64)
+        script: |
+          set -euo pipefail
+          rm -rf /tmp/locus-build build/ipa
+          mkdir -p /tmp/locus-build/ipa/Payload build/ipa
+          xcodebuild -project Locus.xcodeproj -target Locus \
+            -configuration Release -sdk iphoneos \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            SYMROOT=/tmp/locus-build/products \
+            OBJROOT=/tmp/locus-build/objects \
+            CONFIGURATION_BUILD_DIR=/tmp/locus-build/device \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            build
+          app="/tmp/locus-build/device/Locus.app"
+          test -x "$app/Locus"
+          xcrun lipo "$app/Locus" -verify_arch arm64
+          plutil -lint "$app/Info.plist"
+          plutil -extract NSMotionUsageDescription raw -o - "$app/Info.plist"
+          ditto "$app" /tmp/locus-build/ipa/Payload/Locus.app
+          (cd /tmp/locus-build/ipa && /usr/bin/zip -qry "$CM_BUILD_DIR/build/ipa/Locus-Walk-unsigned.ipa" Payload)
+          unzip -tq build/ipa/Locus-Walk-unsigned.ipa
+          shasum -a 256 build/ipa/Locus-Walk-unsigned.ipa
+    artifacts:
+      - build/ipa/*.ipa
